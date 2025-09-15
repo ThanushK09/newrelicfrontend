@@ -1,260 +1,289 @@
-import { useState, useEffect } from 'react';
-import { getLogs } from '../services/apiService';
-import useNewRelicTracking from '../hooks/useNewRelicTracking';
-import ErrorBoundary from './ErrorBoundary';
+import { useState, useEffect } from "react";
+import { getLogs } from "../services/apiService";
+import useNewRelicTracking from "../hooks/useNewRelicTracking";
+import ErrorBoundary from "./ErrorBoundary";
+import { MessageCircle, ExternalLink, X, HelpCircle } from "react-feather";
 
 const LogsViewer = () => {
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filters, setFilters] = useState({
-    severity: 'all',
-    timeRange: 'last_1_hour',
-    search: '',
+    severity: "all",
+    timeRange: "last_1_hour",
+    search: "",
   });
   const [error, setError] = useState(null);
-  
-  const { trackView, trackFilter, trackTimeRangeChange, trackError } = useNewRelicTracking();
+  const [notification, setNotification] = useState(null);
+
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatLog, setChatLog] = useState(null);
+  const [chatMessages, setChatMessages] = useState([]);
+  const [chatInput, setChatInput] = useState("");
+  const [chatLoading, setChatLoading] = useState(false);
+  const [showTicketForm, setShowTicketForm] = useState(false);
+  const [ticketDetails, setTicketDetails] = useState({
+    team: "L2",
+    priority: "Medium",
+    description: ""
+  });
+
+  const [showPreview, setShowPreview] = useState(false);
+
+  const { trackView, trackError } = useNewRelicTracking();
 
   useEffect(() => {
-    // Track component view in New Relic
-    trackView('logsViewer', { initialFilters: filters });
-    
-    // Fetch logs with initial filters
+    trackView("logsViewer", { initialFilters: filters });
     fetchLogs();
   }, []);
 
-  // Fetch logs from the API
   const fetchLogs = async () => {
     try {
       setLoading(true);
-      
-      // In a real app, this would call the API service
-      // For now, we'll simulate with mock data
-      setTimeout(() => {
-        const mockLogs = generateMockLogs(filters);
-        setLogs(mockLogs);
-        setLoading(false);
-      }, 800);
+      const res = await getLogs(filters);
+      setLogs(res || []);
+      setLoading(false);
     } catch (err) {
       setError(err.message);
       setLoading(false);
-      trackError(err, 'fetchLogs');
+      trackError(err, "fetchLogs");
     }
   };
 
-  // Handle filter changes
   const handleFilterChange = (filterName, value) => {
-    const newFilters = { ...filters, [filterName]: value };
-    setFilters(newFilters);
-    
-    // Track filter change in New Relic
-    trackFilter(filterName, { value });
-    
-    // Refetch logs with new filters
+    setFilters((prev) => ({ ...prev, [filterName]: value }));
     fetchLogs();
   };
 
-  // Handle time range changes
-  const handleTimeRangeChange = (newRange) => {
-    setFilters({ ...filters, timeRange: newRange });
-    
-    // Track time range change in New Relic
-    trackTimeRangeChange(newRange, null, null);
-    
-    // Refetch logs with new time range
-    fetchLogs();
+  const formatTimestamp = (ts) => new Date(ts).toLocaleString();
+
+  const severityColors = {
+    INFO: "bg-blue-100 text-blue-800",
+    WARNING: "bg-yellow-100 text-yellow-800",
+    ERROR: "bg-red-100 text-red-800",
+    CRITICAL: "bg-purple-100 text-purple-800",
   };
 
-  // Handle search input changes
-  const handleSearchChange = (e) => {
-    setFilters({ ...filters, search: e.target.value });
+  const openChat = async (log) => {
+    setChatLog(log);
+    setChatMessages([{ role: "system", text: `Analyzing log: ${log.message}` }]);
+    setChatOpen(true);
+    setChatLoading(true);
+    setShowTicketForm(false);
+
+    try {
+      const res = await fetch("http://localhost:3000/api/logs/insights", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ log }),
+      });
+
+      const data = await res.json();
+      const insight = data.insights || "No insights available";
+      setChatMessages((prev) => [...prev, { role: "ai", text: insight }]);
+      
+      // Add ticket option if insights are available
+      if (data.insights && data.insights !== "No insights available") {
+        setChatMessages((prev) => [
+          ...prev, 
+          { 
+            role: "system", 
+            text: "Would you like to raise a ticket for this issue?",
+            actions: ["Raise Ticket"]
+          }
+        ]);
+      }
+    } catch {
+      setChatMessages((prev) => [
+        ...prev,
+        { role: "ai", text: "❌ Failed to get insights" },
+      ]);
+    } finally {
+      setChatLoading(false);
+    }
   };
 
-  // Handle search submission
-  const handleSearchSubmit = (e) => {
+  const sendMessage = async (message) => {
+    if (!chatLog) return;
+    setChatMessages((prev) => [...prev, { role: "user", text: message }]);
+    setChatLoading(true);
+
+    try {
+      const res = await fetch("http://localhost:3000/api/logs/insights", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ log: chatLog, query: message }),
+      });
+
+      const data = await res.json();
+      const reply = data.insights || "No response";
+      setChatMessages((prev) => [...prev, { role: "ai", text: reply }]);
+      
+      // Add ticket option after AI response if it makes sense
+      if (reply.includes("error") || reply.includes("issue") || reply.includes("problem")) {
+        setChatMessages((prev) => [
+          ...prev, 
+          { 
+            role: "system", 
+            text: "Would you like to raise a ticket for this issue?",
+            actions: ["Raise Ticket"]
+          }
+        ]);
+      }
+    } catch {
+      setChatMessages((prev) => [
+        ...prev,
+        { role: "ai", text: "❌ Error fetching AI response" },
+      ]);
+    } finally {
+      setChatLoading(false);
+    }
+  };
+
+  const handleChatSubmit = (e) => {
     e.preventDefault();
-    trackFilter('search', { term: filters.search });
-    fetchLogs();
+    if (chatInput.trim() === "") return;
+    sendMessage(chatInput);
+    setChatInput("");
   };
 
-  // Generate mock logs for demonstration
-  const generateMockLogs = (filters) => {
-    const severityLevels = ['info', 'warning', 'error', 'critical'];
-    const mockLogs = [];
-    const now = new Date();
-    
-    // Generate between 10-30 log entries
-    const numLogs = Math.floor(Math.random() * 20) + 10;
-    
-    for (let i = 0; i < numLogs; i++) {
-      const severity = severityLevels[Math.floor(Math.random() * severityLevels.length)];
-      
-      // Skip if filtering by severity and doesn't match
-      if (filters.severity !== 'all' && filters.severity !== severity) {
-        continue;
-      }
-      
-      // Generate timestamp based on time range
-      let maxMinutesAgo;
-      switch (filters.timeRange) {
-        case 'last_15_minutes': maxMinutesAgo = 15; break;
-        case 'last_1_hour': maxMinutesAgo = 60; break;
-        case 'last_6_hours': maxMinutesAgo = 360; break;
-        case 'last_24_hours': maxMinutesAgo = 1440; break;
-        case 'last_7_days': maxMinutesAgo = 10080; break;
-        default: maxMinutesAgo = 60;
-      }
-      
-      const minutesAgo = Math.floor(Math.random() * maxMinutesAgo);
-      const timestamp = new Date(now.getTime() - minutesAgo * 60000);
-      
-      // Generate log message
-      let message;
-      switch (severity) {
-        case 'info':
-          message = 'User logged in successfully';
-          break;
-        case 'warning':
-          message = 'High memory usage detected';
-          break;
-        case 'error':
-          message = 'Failed to connect to database';
-          break;
-        case 'critical':
-          message = 'Application crashed unexpectedly';
-          break;
-        default:
-          message = 'System event occurred';
-      }
-      
-      // Add some variety to messages
-      const userId = Math.floor(Math.random() * 1000) + 1;
-      const sessionId = Math.random().toString(36).substring(2, 10);
-      
-      const logEntry = {
-        id: i + 1,
-        timestamp: timestamp.toISOString(),
-        severity,
-        message: `${message} (User: ${userId}, Session: ${sessionId})`,
-        source: Math.random() > 0.5 ? 'frontend' : 'backend',
-        details: {
-          userId,
-          sessionId,
-          browser: 'Chrome',
-          os: 'Windows',
-        },
-      };
-      
-      // Apply search filter if present
-      if (filters.search && !logEntry.message.toLowerCase().includes(filters.search.toLowerCase())) {
-        continue;
-      }
-      
-      mockLogs.push(logEntry);
-    }
-    
-    // Sort by timestamp (newest first)
-    return mockLogs.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+  const handleRaiseTicket = () => {
+    setShowTicketForm(true);
+    setTicketDetails({
+      team: "L2",
+      priority: "Medium",
+      description: `Issue related to log: ${chatLog?.message || "Unknown error"}`
+    });
   };
 
-  // Format timestamp for display
-  const formatTimestamp = (isoString) => {
-    const date = new Date(isoString);
-    return date.toLocaleString();
+  const handleTicketSubmit = (e) => {
+    e.preventDefault();
+    // Here you would typically send the ticket to your backend
+    alert(`Ticket raised for ${ticketDetails.team} team with ${ticketDetails.priority} priority`);
+    
+    // Add confirmation message to chat
+    setChatMessages((prev) => [
+      ...prev,
+      { 
+        role: "system", 
+        text: `✅ Ticket has been raised for ${ticketDetails.team} team with ${ticketDetails.priority} priority. Reference #${Math.floor(1000 + Math.random() * 9000)}`
+      }
+    ]);
+    
+    setShowTicketForm(false);
   };
 
-  // Get CSS class for severity level
-  const getSeverityClass = (severity) => {
-    switch (severity) {
-      case 'info': return 'severity-info';
-      case 'warning': return 'severity-warning';
-      case 'error': return 'severity-error';
-      case 'critical': return 'severity-critical';
-      default: return '';
+  const handleActionClick = (action) => {
+    if (action === "Raise Ticket") {
+      handleRaiseTicket();
     }
   };
 
-  if (error) {
-    return (
-      <div className="logs-error">
-        <h2>Error loading logs</h2>
-        <p>{error}</p>
-        <button onClick={fetchLogs}>Retry</button>
-      </div>
-    );
-  }
+  // Custom Ticket Icon component since react-feather doesn't have one
+  const TicketIcon = () => (
+    <svg 
+      width="14" 
+      height="14" 
+      viewBox="0 0 24 24" 
+      fill="none" 
+      stroke="currentColor" 
+      strokeWidth="2" 
+      strokeLinecap="round" 
+      strokeLinejoin="round"
+    >
+      <path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z" />
+      <path d="M13 5v2" />
+      <path d="M13 17v2" />
+      <path d="M13 11v2" />
+    </svg>
+  );
 
   return (
     <ErrorBoundary componentName="LogsViewer">
-      <div className="logs-viewer">
-        <header className="logs-header">
-          <h2>Application Logs</h2>
-          
-          <div className="logs-filters">
-            <div className="filter-group">
-              <label htmlFor="severity-filter">Severity:</label>
-              <select
-                id="severity-filter"
-                value={filters.severity}
-                onChange={(e) => handleFilterChange('severity', e.target.value)}
-              >
-                <option value="all">All Levels</option>
-                <option value="info">Info</option>
-                <option value="warning">Warning</option>
-                <option value="error">Error</option>
-                <option value="critical">Critical</option>
-              </select>
-            </div>
-            
-            <div className="filter-group">
-              <label htmlFor="time-range-filter">Time Range:</label>
-              <select
-                id="time-range-filter"
-                value={filters.timeRange}
-                onChange={(e) => handleTimeRangeChange(e.target.value)}
-              >
-                <option value="last_15_minutes">Last 15 Minutes</option>
-                <option value="last_1_hour">Last 1 Hour</option>
-                <option value="last_6_hours">Last 6 Hours</option>
-                <option value="last_24_hours">Last 24 Hours</option>
-                <option value="last_7_days">Last 7 Days</option>
-              </select>
-            </div>
-            
-            <form onSubmit={handleSearchSubmit} className="search-form">
-              <input
-                type="text"
-                placeholder="Search logs..."
-                value={filters.search}
-                onChange={handleSearchChange}
-              />
-              <button type="submit">Search</button>
-            </form>
-          </div>
-        </header>
+      <div className="p-6 bg-white rounded-2xl shadow-lg border border-gray-300 relative">
+        {/* Header */}
+        <div className="flex justify-between items-center mb-6">
+          <h2 className="text-2xl font-bold text-gray-800">Logs Viewer</h2>
+          <button
+            onClick={() => setShowPreview(!showPreview)}
+            className="flex items-center gap-2 px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600"
+          >
+            <ExternalLink size={16} />
+            {showPreview ? "Hide Preview" : "Show Preview"}
+          </button>
+        </div>
 
-        <div className="logs-container">
+        {/* Filters */}
+        <div className="flex gap-4 mb-6">
+          <select
+            value={filters.severity}
+            onChange={(e) => handleFilterChange("severity", e.target.value)}
+            className="border rounded-lg px-3 py-2"
+          >
+            <option value="all">All Severities</option>
+            <option value="INFO">Info</option>
+            <option value="WARNING">Warning</option>
+            <option value="ERROR">Error</option>
+            <option value="CRITICAL">Critical</option>
+          </select>
+
+          <select
+            value={filters.timeRange}
+            onChange={(e) => handleFilterChange("timeRange", e.target.value)}
+            className="border rounded-lg px-3 py-2"
+          >
+            <option value="last_1_hour">Last 1 hour</option>
+            <option value="last_24_hours">Last 24 hours</option>
+            <option value="last_7_days">Last 7 days</option>
+          </select>
+
+          <input
+            type="text"
+            placeholder="Search logs..."
+            value={filters.search}
+            onChange={(e) => handleFilterChange("search", e.target.value)}
+            className="border rounded-lg px-3 py-2 flex-1"
+          />
+        </div>
+
+        {/* Logs Table */}
+        <div className="overflow-x-auto mt-4">
           {loading ? (
-            <div className="logs-loading">Loading logs...</div>
+            <div className="text-gray-500 p-4">Loading logs...</div>
           ) : logs.length === 0 ? (
-            <div className="no-logs">No logs found matching your criteria</div>
+            <div className="text-gray-500 p-4">No logs found</div>
           ) : (
-            <table className="logs-table">
-              <thead>
+            <table className="w-full border border-gray-300 rounded-lg text-sm">
+              <thead className="bg-gray-100 text-gray-700 border-b border-gray-300">
                 <tr>
-                  <th>Timestamp</th>
-                  <th>Severity</th>
-                  <th>Message</th>
-                  <th>Source</th>
+                  <th className="px-4 py-3">Timestamp</th>
+                  <th className="px-4 py-3">Severity</th>
+                  <th className="px-4 py-3">Message</th>
+                  <th className="px-4 py-3">Chat</th>
                 </tr>
               </thead>
               <tbody>
                 {logs.map((log) => (
-                  <tr key={log.id} className={getSeverityClass(log.severity)}>
-                    <td>{formatTimestamp(log.timestamp)}</td>
-                    <td className="severity-cell">{log.severity}</td>
-                    <td>{log.message}</td>
-                    <td>{log.source}</td>
+                  <tr key={log.id} className="hover:bg-gray-50">
+                    <td className="px-4 py-2">{formatTimestamp(log.timestamp)}</td>
+                    <td className="px-4 py-2">
+                      <span
+                        className={`px-2 py-1 rounded-md text-xs font-semibold ${
+                          severityColors[log.severity] ||
+                          "bg-gray-100 text-gray-800"
+                        }`}
+                      >
+                        {log.severity}
+                      </span>
+                    </td>
+                    <td className="px-4 py-2">{log.message}</td>
+                    <td className="px-4 py-2 text-center">
+                      <button
+                        onClick={() => openChat(log)}
+                        className="p-2 rounded-full bg-blue-100 hover:bg-blue-200 text-blue-600"
+                      >
+                        <MessageCircle size={18} />
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -262,6 +291,154 @@ const LogsViewer = () => {
           )}
         </div>
       </div>
+
+      {/* MODAL Chat Popup */}
+      {chatOpen && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-lg shadow-xl w-full max-w-md max-h-[80vh] overflow-hidden flex flex-col">
+            {/* Header */}
+            <div className="flex justify-between items-center p-4 bg-blue-500 text-white">
+              <div className="flex items-center gap-2">
+                <div className="w-3 h-3 rounded-full bg-white"></div>
+                <h3 className="font-semibold">Chatbot Agent</h3>
+              </div>
+              <button
+                onClick={() => setChatOpen(false)}
+                className="text-white hover:text-gray-200"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            {/* Chat Messages */}
+            <div className="flex-1 p-4 overflow-y-auto space-y-3 bg-gray-50">
+              {chatMessages.map((msg, idx) => (
+                <div key={idx}>
+                  <div
+                    className={`p-3 rounded-lg text-sm max-w-[80%] ${
+                      msg.role === "user"
+                        ? "ml-auto bg-blue-500 text-white"
+                        : msg.role === "system"
+                        ? "mx-auto bg-gray-200 text-gray-600 text-xs italic text-center"
+                        : "bg-white text-gray-800 border border-gray-200"
+                    }`}
+                  >
+                    {msg.text}
+                  </div>
+                  {msg.actions && (
+                    <div className="mt-2 flex justify-center gap-2">
+                      {msg.actions.map((action, actionIdx) => (
+                        <button
+                          key={actionIdx}
+                          onClick={() => handleActionClick(action)}
+                          className="px-3 py-1 bg-blue-500 text-white text-xs rounded-md hover:bg-blue-600 flex items-center gap-1"
+                        >
+                          <TicketIcon />
+                          {action}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+              {chatLoading && (
+                <div className="p-3 bg-white text-gray-500 rounded-lg text-sm border border-gray-200">
+                  ⏳ Thinking...
+                </div>
+              )}
+            </div>
+
+            {/* Ticket Form */}
+            {showTicketForm && (
+              <div className="p-4 bg-yellow-50 border-t border-yellow-200">
+                <h4 className="font-semibold text-sm mb-2">Raise Support Ticket</h4>
+                <form onSubmit={handleTicketSubmit} className="space-y-2">
+                  <div className="flex gap-2">
+                    <select
+                      value={ticketDetails.team}
+                      onChange={(e) => setTicketDetails({...ticketDetails, team: e.target.value})}
+                      className="border rounded px-2 py-1 text-sm flex-1"
+                    >
+                      <option value="L2">L2 Support</option>
+                      <option value="L3">L3 Support</option>
+                      <option value="Development">Development Team</option>
+                    </select>
+                    <select
+                      value={ticketDetails.priority}
+                      onChange={(e) => setTicketDetails({...ticketDetails, priority: e.target.value})}
+                      className="border rounded px-2 py-1 text-sm flex-1"
+                    >
+                      <option value="Low">Low</option>
+                      <option value="Medium">Medium</option>
+                      <option value="High">High</option>
+                      <option value="Critical">Critical</option>
+                    </select>
+                  </div>
+                  <textarea
+                    value={ticketDetails.description}
+                    onChange={(e) => setTicketDetails({...ticketDetails, description: e.target.value})}
+                    placeholder="Additional details..."
+                    className="w-full border rounded px-2 py-1 text-sm"
+                    rows="2"
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      type="submit"
+                      className="bg-green-500 text-white px-3 py-1 rounded text-sm hover:bg-green-600"
+                    >
+                      Submit Ticket
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowTicketForm(false)}
+                      className="bg-gray-500 text-white px-3 py-1 rounded text-sm hover:bg-gray-600"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
+
+            {/* Quick Options */}
+            <div className="p-3 bg-gray-100 border-t border-gray-200">
+              <p className="text-xs text-gray-500 mb-2">You can select a topic below or ask your own question.</p>
+              <div className="grid grid-cols-2 gap-2">
+                <button className="bg-white border border-blue-500 text-blue-500 text-xs py-2 px-3 rounded-md hover:bg-blue-50">
+                  Free Trial
+                </button>
+                <button className="bg-white border border-blue-500 text-blue-500 text-xs py-2 px-3 rounded-md hover:bg-blue-50">
+                  Getting Started
+                </button>
+                <button className="bg-white border border-blue-500 text-blue-500 text-xs py-2 px-3 rounded-md hover:bg-blue-50 col-span-2">
+                  Pricing
+                </button>
+              </div>
+            </div>
+
+            {/* Input Area */}
+            <form
+              onSubmit={handleChatSubmit}
+              className="flex items-center gap-2 p-3 border-t border-gray-200 bg-white"
+            >
+              <input
+                type="text"
+                placeholder="Type here and press Enter to chat"
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                className="flex-1 border rounded-lg px-3 py-2 text-sm"
+              />
+              <button
+                type="submit"
+                className="bg-blue-500 hover:bg-blue-600 text-white px-4 py-2 rounded-lg text-sm"
+                disabled={chatLoading}
+              >
+                Send
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
     </ErrorBoundary>
   );
 };

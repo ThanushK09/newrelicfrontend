@@ -8,6 +8,7 @@ import LogsViewer from './components/LogsViewer'
 import Documentation from './components/Documentation'
 import ErrorBoundary from './components/ErrorBoundary'
 import useNewRelicTracking from './hooks/useNewRelicTracking'
+import NewRelicTab from './components/NewRelicTab'
 
 function App() {
   const [count, setCount] = useState(0)
@@ -48,6 +49,7 @@ window.newrelic.addPageAction('TestEvent', {message: 'Testing setup'});
               <Link to="/dashboard" onClick={() => trackClick('nav-dashboard')}>Dashboard</Link>
               <Link to="/logs" onClick={() => trackClick('nav-logs')}>Logs</Link>
               <Link to="/docs" onClick={() => trackClick('nav-docs')}>Documentation</Link>
+                <Link to="/relic" onClick={() => trackClick('nav-relic')}>NewRelic</Link>
             </nav>
           </header>
 
@@ -73,6 +75,7 @@ window.newrelic.addPageAction('TestEvent', {message: 'Testing setup'});
               <Route path="/dashboard" element={<Dashboard />} />
               <Route path="/logs" element={<LogsViewer />} />
               <Route path="/docs" element={<Documentation />} />
+              <Route path="/relic" element={<NewRelicTab />} />
             </Routes>
           </main>
         </div>
